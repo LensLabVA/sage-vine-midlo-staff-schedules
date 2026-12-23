@@ -9,7 +9,7 @@ import {
   minutesToTime,
   timeToMinutes,
 } from "./time.ts";
-import { isUnavailableShift, normalizeDate, type ShiftRow } from "./csv.ts";
+import { isUnavailableShift, type LocationRows, normalizeDate, type ShiftRow, staffKey } from "./csv.ts";
 
 // How many days ahead to plan. Capped by MAX_DAYS_AHEAD.
 const PLANNING_DAYS = MAX_DAYS_AHEAD;
@@ -47,7 +47,7 @@ export interface Plan {
 }
 
 export function planBlocks(
-  shifts: ShiftRow[],
+  { rows: shifts, coverage, minBlockMinutes }: LocationRows,
   employees: Employee[],
   hoursByDow: Map<number, StoreHour>,
   cutoff_date: string | undefined,
@@ -68,14 +68,14 @@ export function planBlocks(
     else shiftsByKey.set(key, [row]);
   };
   for (const s of shifts) {
-    addToKey(s.staff, s.date, s);
+    addToKey(staffKey(s.staff), s.date, s);
     addToKey(s.staff_id, s.date, s);
   }
 
   // Fix 1: compute the CSV's OWN date range. The "no row = off" full-day block
   // is only applied to dates inside this range; dates outside it are left alone.
-  let csvMinDate: string | null = null; // lexicographic works for YYYY-MM-DD
-  let csvMaxDate: string | null = null;
+  let csvMinDate: string | null = coverage?.min ?? null; // lexicographic works for YYYY-MM-DD
+  let csvMaxDate: string | null = coverage?.max ?? null;
   for (const s of shifts) {
     if (!s.date) continue;
     if (csvMinDate === null || s.date < csvMinDate) csvMinDate = s.date;
@@ -130,7 +130,7 @@ export function planBlocks(
 
       // All CSV rows for this employee on this date (split shifts -> many).
       const dayShifts =
-        shiftsByKey.get(shiftKey(emp.full_name, date)) ??
+        shiftsByKey.get(shiftKey(staffKey(emp.full_name), date)) ??
         (emp.boulevard_staff_id
           ? shiftsByKey.get(shiftKey(emp.boulevard_staff_id, date))
           : undefined) ??
@@ -186,7 +186,7 @@ export function planBlocks(
         const s = Math.max(startMin, openMin);
         const e = Math.min(endMin, closeMin);
         if (e <= s) return;
-        if (!meetsThreshold(s, e)) return; // under the 15-min threshold
+        if (minBlockMinutes ? e - s < minBlockMinutes : !meetsThreshold(s, e)) return; // too short
         blocks.push({
           employee_id: emp.id,
           event_date: date,

@@ -22,8 +22,22 @@ export interface ShiftRow {
 }
 
 export interface ParsedCsv {
-  rows: ShiftRow[];
+  rows: ShiftRow[]; // working time
   hasLocationColumn: boolean;
+  // "Schedule detail" report only. Its rows are the open (bookable) time, so
+  // everything else in store hours is busy, even a 10 minute appointment.
+  detail?: { coverage: Map<string, { min: string; max: string }> };
+}
+
+export interface LocationRows {
+  rows: ShiftRow[];
+  coverage?: { min: string; max: string };
+  minBlockMinutes?: number;
+}
+
+// "Nikki Gooding, NP" and "Nikki Gooding at Midlothian location" are one person.
+export function staffKey(name: string): string {
+  return name.toLowerCase().replace(/ at .* location$/, "").split(",")[0].replace(/\s+/g, " ").trim();
 }
 
 // Exact header names per field, most specific first. Exact matches always win.
@@ -70,6 +84,10 @@ export function resolveColumns(headerCells: string[]): Record<string, number> {
 export function parseBoulevardCsv(csv: string): ParsedCsv {
   const lines = csv.split(/\r\n|\r|\n/).filter((l) => l.trim() !== "");
   if (lines.length < 2) return { rows: [], hasLocationColumn: false };
+  const head = splitCsvLine(lines[0]).map((h) => h.replace(/^\uFEFF/, "").trim().toLowerCase());
+  if (head.includes("schedule activity type") && head.includes("schedule date")) {
+    return parseScheduleDetail(head, lines.slice(1));
+  }
   const col = resolveColumns(splitCsvLine(lines[0]));
   if (col.date < 0 || col.start < 0 || col.end < 0 || (col.staff_id < 0 && col.name < 0)) {
     throw new Error(`Unrecognized schedule file. Headers found: ${lines[0].slice(0, 300)}`);
@@ -93,17 +111,61 @@ export function parseBoulevardCsv(csv: string): ParsedCsv {
   return { rows, hasLocationColumn: col.location >= 0 };
 }
 
+// Boulevard "Schedule detail" report: one row per activity (open time, service,
+// timeblock) with location and staff NAMES. It also carries client names, which are
+// never read here. Only "open time" is bookable; any overlapping busy row is cut out.
+function parseScheduleDetail(head: string[], lines: string[]): ParsedCsv {
+  const at = (h: string) => head.indexOf(h);
+  const c = {
+    loc: at("location name"), staff: at("staff name"), date: at("schedule date"),
+    start: at("start time"), end: at("end time"), type: at("schedule activity type"),
+  };
+  if (Object.values(c).some((i) => i < 0)) throw new Error("Unrecognized schedule detail file: a column is missing");
+  type Span = { s: number; e: number };
+  const open = new Map<string, Span[]>(), busy = new Map<string, Span[]>();
+  const coverage = new Map<string, { min: string; max: string }>();
+  for (const line of lines) {
+    const cells = splitCsvLine(line).map((v) => v.trim());
+    const date = normalizeDate(cells[c.date] ?? "");
+    const location = (cells[c.loc] ?? "").toLowerCase();
+    if (!date || !location) continue;
+    const cov = coverage.get(location);
+    if (!cov) coverage.set(location, { min: date, max: date });
+    else { if (date < cov.min) cov.min = date; if (date > cov.max) cov.max = date; }
+    const s = timeToMinutes(normalizeTime(cells[c.start] ?? ""));
+    const e = timeToMinutes(normalizeTime(cells[c.end] ?? ""));
+    if (s === null || e === null || e <= s) continue; // totals and zero-length notes
+    const key = [location, cells[c.staff], date].join("\u0000");
+    const into = cells[c.type].toLowerCase() === "open time" ? open : busy;
+    into.set(key, [...(into.get(key) ?? []), { s, e }]);
+  }
+  const hhmmss = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}:00`;
+  const rows: ShiftRow[] = [];
+  for (const [key, spans] of open) {
+    const [location, staff, date] = key.split("\u0000");
+    let free = spans;
+    for (const b of busy.get(key) ?? []) {
+      free = free.flatMap((f) =>
+        b.e <= f.s || b.s >= f.e ? [f] : [{ s: f.s, e: b.s }, { s: b.e, e: f.e }].filter((x) => x.e > x.s)
+      );
+    }
+    for (const f of free) rows.push({ staff, location, date, start: hhmmss(f.s), end: hhmmss(f.e) });
+  }
+  return { rows, hasLocationColumn: true, detail: { coverage } };
+}
+
 // Keep only this location's rows. Throws instead of guessing: planning one branch
 // from another branch's shifts would block or open the wrong calendars.
-export function rowsForLocation(parsed: ParsedCsv, boulevardLocationId: string | null): ShiftRow[] {
-  if (!parsed.hasLocationColumn) return parsed.rows;
-  if (!boulevardLocationId) {
-    throw new Error("The file has several locations but this location has no Boulevard location id set");
-  }
-  const want = boulevardLocationId.toLowerCase();
+export function rowsForLocation(
+  parsed: ParsedCsv,
+  loc: { boulevard_location_uuid: string; name: string } | null,
+): LocationRows {
+  if (!parsed.hasLocationColumn) return { rows: parsed.rows };
+  if (!loc) throw new Error("The file has several locations but this location is not set up in `locations`");
+  const want = (parsed.detail ? loc.name : loc.boulevard_location_uuid).toLowerCase();
   const rows = parsed.rows.filter((r) => (r.location ?? "").toLowerCase() === want);
   if (rows.length === 0) throw new Error("The file has no shifts for this location. Nothing was changed.");
-  return rows;
+  return parsed.detail ? { rows, coverage: parsed.detail.coverage.get(want), minBlockMinutes: 1 } : { rows };
 }
 
 // Split a single CSV line into fields, honoring double-quoted fields (which may
@@ -141,6 +203,12 @@ export function normalizeDate(raw: string): string {
   const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
   // US-style M/D/YYYY or M/D/YY.
+  // Report style "Dec 24, 2026".
+  const long = s.match(/^([A-Za-z]{3})[a-z]* (\d{1,2}), (\d{4})$/);
+  if (long) {
+    const m = "janfebmaraprmayjunjulaugsepoctnovdec".indexOf(long[1].toLowerCase()) / 3 + 1;
+    return m >= 1 && Number.isInteger(m) ? `${long[3]}-${String(m).padStart(2, "0")}-${long[2].padStart(2, "0")}` : "";
+  }
   const us = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
   if (us) {
     let [, mm, dd, yy] = us;

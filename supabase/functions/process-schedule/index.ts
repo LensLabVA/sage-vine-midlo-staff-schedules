@@ -96,11 +96,11 @@ serve(async (req: Request) => {
     // Boulevard id and keep only its rows. Throws before anything is written.
     const { data: loc, error: locErr } = await supabase
       .from("locations")
-      .select("boulevard_location_uuid")
+      .select("boulevard_location_uuid, name")
       .eq("location_id", location_id)
       .maybeSingle();
     if (locErr) throw locErr;
-    const shifts = rowsForLocation(parseBoulevardCsv(csv), loc?.boulevard_location_uuid ?? null);
+    const located = rowsForLocation(parseBoulevardCsv(csv), loc);
 
     // Create the upload_batches row for this run (Make no longer pre-creates it;
     // the CSV now arrives here raw). record-results finalizes it afterward.
@@ -113,7 +113,7 @@ serve(async (req: Request) => {
         location_id,
         uploaded_by: uploadedBy,
         status: "processing",
-        row_count: shifts.length,
+        row_count: located.rows.length,
       })
       .select("id")
       .single();
@@ -144,7 +144,7 @@ serve(async (req: Request) => {
     }
 
     const { blocks, csvMinDate, csvMaxDate, planningUpperBound, todayStr } = planBlocks(
-      shifts,
+      located,
       (employees ?? []) as Employee[],
       hoursByDow,
       cutoff_date,
