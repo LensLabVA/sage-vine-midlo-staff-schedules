@@ -30,3 +30,9 @@ update employees set google_calendar_id = 'nikki.midlo.sagevine@gmail.com'
   where location_id = 'SV00002' and google_calendar_id = 'PLACEHOLDER_NIKKI_CALENDAR_ID';
 update employees set google_calendar_id = 'moriah.midlo.sagevine@gmail.com'
   where location_id = 'SV00002' and google_calendar_id = 'PLACEHOLDER_MORIAH_CALENDAR_ID';
+
+-- (d) Lock every table: only the edge functions (service role) can read or write.
+alter table employees      enable row level security;
+alter table store_hours    enable row level security;
+alter table upload_batches enable row level security;
+alter table ooo_events     enable row level security;

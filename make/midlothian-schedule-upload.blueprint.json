@@ -19,7 +19,7 @@
     {
       "id": 3,
       "mapper": {
-        "url": "{{2.fieldsById.question_qBz9OG[].url}}",
+        "url": "{{2.fieldsById.question_WKDG0J[].url}}",
         "shareCookies": false,
         "stopOnHttpError": true
       },
@@ -56,9 +56,9 @@
       "id": 5,
       "mapper": {
         "csv": "{{4.csvText}}",
-        "cutoff_date": "{{2.fieldsById.question_2kzb1L}}",
-        "uploaded_by_name": "{{2.fieldsById.question_G1bWYe}}",
-        "uploaded_by_email": "{{2.fieldsById.question_OPEv8a}}"
+        "cutoff_date": "{{2.fieldsById.question_7a1BZL}}",
+        "uploaded_by_name": "{{2.fieldsById.question_aAKbG9}}",
+        "uploaded_by_email": "{{2.fieldsById.question_6WAbxe}}"
       },
       "module": "json:CreateJSON",
       "version": 1,

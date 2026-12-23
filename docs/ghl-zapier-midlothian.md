@@ -7,19 +7,15 @@ A NEW workflow and a NEW Zap. The live ones stay untouched:
 ## Live Zap, as read 2026-12-23
 Catch Hook > Boulevard Find Client by Email > two paths:
 - Client found: format date > Create Timeblock
-- Not found: Create Client > format date > (remaining steps not read yet)
+- Not found: Create Client > format date > Create Timeblock
 
-## Hexona workflow copy
-- Trigger: only the two calendars "Complimentary Skin Diagnostic at Midlothian location" and "Complimentary Comprehensive Skin Diagnostic at Midlothian location".
-- Branch on staff: Cara Frey, Taylor Cesena, Nikki Gooding, Moriah Sedlak. Anyone else: internal notification, no webhook.
-- Webhook: the new Zap's own Catch Hook URL.
+Location ID is typed into both Create Timeblock steps. Create Client has no location field. Duration is a fixed 45.
 
-## Zap copy: every field to change
-| Step | Change |
-|---|---|
-| Catch Hook | New URL, pasted only into the Midlothian workflow |
-| Create Client | Location = Midlothian |
-| Create Timeblock | Location = Midlothian, staff = the ids below |
+## Built 2026-12-23
+- Zap 390085990 "Sage & Vine MIDLOTHIAN: booking to Boulevard time block", on. Own hook, Midlothian location in steps 6 and 10, duration from the webhook.
+- Six Hexona workflows named "Midlothian: ...": two Boulevard webhooks (45 and 60 min), reminders, cancellation, move opportunity, tag. Draft until the calendars leave the shared calendar group.
+- Triggers use the two Midlothian calendar ids. The live reminder workflow fires on the shared group and texts the Mechanicsville address, so both calendars must leave that group before they are turned on.
+- Any other staff name: internal notification, no webhook.
 
 | Staff | Boulevard staff id | Regular | Comprehensive |
 |---|---|---|---|
