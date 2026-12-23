@@ -43,6 +43,18 @@ Round 2 reviewed: fixes 1-8 look right. Merge-ready once these small fixes are i
 ## Log
 ### 2026-11-23 (Viktor)
 - Reviewed fixes 1-8 on 55vs2f: good. Taylor = Cesena. Round 3 = parser hardening, Make blueprint, Tally spec, GHL/Zap spec. HighLevel API connection is down, so Viktor will clone the GHL calendars once it is reconnected.
+### 2026-11-22 (Claude) — fixes 1–8 on PR #1 branch (`claude/slack-session-55vs2f`)
+- Implemented all 8 round-2 fixes. Summary of what changed:
+  - **Fix 1 (planning window):** the "no CSV row = day off" full-day block is now applied ONLY to dates inside the CSV's own range (min date → max date, or the Tally `cutoff_date` as the upper bound). Dates past the CSV's end are left alone.
+  - **Fix 2 (Unavailable rows):** a Boulevard 12:00AM–11:59PM / "Unavailable" row is treated as a day OFF (block the whole working day), not as working all day.
+  - **Fix 3 (split shifts):** multiple shifts per person/day are supported; overlapping shifts are merged, then every non-working gap (open→first, between shifts, last→close) is blocked, honoring the 15-min threshold.
+  - **Fix 4 (re-uploads):** `process-schedule` returns this location's existing future OOO events (within the CSV range, scoped by the new `ooo_events.location_id`) as `events_to_delete`, so Make deletes them and a re-upload replaces cleanly with no duplicates.
+  - **Fix 5 (service mapping):** added `employees.regular_sd` + `employees.comprehensive`; seeded the 4 practitioners ("… at Midlothian location") with PLACEHOLDER Google calendar IDs. Taylor's Boulevard ID left as a TODO (Cesena vs Earley unresolved).
+  - **Fix 6:** PLAN.md "Needed from Daniel" updated for the now-answered rows (store hours, location id, service mapping).
+  - **Fix 7 (Make contract):** `process-schedule` accepts `{csv, cutoff_date, uploaded_by_name, uploaded_by_email, location_id}`, parses the raw CSV in-function, and returns `{batch_id, employees[]}` each with `google_calendar_id`, `events_to_create`, `events_to_delete`. NO Google auth in the function — Make does the Google calls. PLAN.md Make section rewritten to one dynamic calendar path (no per-staff branches).
+  - **Fix 8 (Seed Midlothian):** the 4 practitioners now use `location_id = 'SV00002'` (placeholder removed); seeded `store_hours` for SV00002 — Sun 9–5, Mon–Thu 9–8, Fri 9:30–8, Sat 9–5 (day_of_week 0=Sun..6=Sat, closed=false). No holiday logic.
+- Base: cherry-picked the fixes-1–7 implementation from `claude/slack-session-iwomgx` onto the 55vs2f scaffold, then added fix 8 on top.
+- **Still blocked / needed from Daniel:** real per-staff Google calendar IDs (currently placeholders); Taylor's exact Boulevard ID (Cesena vs Earley); the real Boulevard CSV column headers (parser is a best-guess with a `// TODO`); the Supabase service-role key (as a secret); the Make blueprint/scenario export. No deploys.
 ### 2026-11-22 (Viktor)
 - Added Midlothian store ID, store hours, GHL calendar naming. Added task 8.
 ### 2026-11-21 (Viktor, 2)
