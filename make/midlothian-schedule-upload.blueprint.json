@@ -1,0 +1,361 @@
+{
+  "name": "Midlothian schedule upload (NEW, off)",
+  "flow": [
+    {
+      "id": 2,
+      "mapper": {},
+      "module": "tally:watchNewResponse",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 0,
+          "y": 0
+        }
+      },
+      "parameters": {
+        "__IMTHOOK__": null
+      }
+    },
+    {
+      "id": 3,
+      "mapper": {
+        "url": "{{2.fieldsById.question_qBz9OG[].url}}",
+        "shareCookies": false,
+        "stopOnHttpError": true
+      },
+      "module": "http:DownloadFile",
+      "version": 4,
+      "metadata": {
+        "designer": {
+          "x": 300,
+          "y": 0
+        }
+      },
+      "parameters": {
+        "authenticationType": "noAuth"
+      }
+    },
+    {
+      "id": 4,
+      "mapper": {
+        "name": "csvText",
+        "scope": "roundtrip",
+        "value": "{{toString(3.data)}}"
+      },
+      "module": "util:SetVariable2",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 600,
+          "y": 0
+        }
+      },
+      "parameters": {}
+    },
+    {
+      "id": 5,
+      "mapper": {
+        "csv": "{{4.csvText}}",
+        "cutoff_date": "{{2.fieldsById.question_2kzb1L}}",
+        "uploaded_by_name": "{{2.fieldsById.question_G1bWYe}}",
+        "uploaded_by_email": "{{2.fieldsById.question_OPEv8a}}"
+      },
+      "module": "json:CreateJSON",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 900,
+          "y": 0
+        }
+      },
+      "parameters": {
+        "type": 340137,
+        "space": ""
+      }
+    },
+    {
+      "id": 6,
+      "mapper": {
+        "url": "https://ifiurgmzizyhnhrbvpho.supabase.co/functions/v1/process-schedule?location_id=SV00002",
+        "method": "post",
+        "headers": [
+          {
+            "name": "Authorization",
+            "value": "Bearer REPLACE_WITH_MIDLOTHIAN_ANON_KEY"
+          }
+        ],
+        "timeout": "180",
+        "contentType": "json",
+        "inputMethod": "jsonString",
+        "shareCookies": false,
+        "parseResponse": true,
+        "allowRedirects": true,
+        "stopOnHttpError": true,
+        "jsonStringBodyContent": "{{5.json}}",
+        "requestCompressedContent": true
+      },
+      "module": "http:MakeRequest",
+      "version": 4,
+      "metadata": {
+        "designer": {
+          "x": 1200,
+          "y": 0
+        }
+      },
+      "parameters": {
+        "tlsType": "",
+        "proxyKeychain": "",
+        "authenticationType": "noAuth"
+      }
+    },
+    {
+      "id": 7,
+      "mapper": {
+        "array": "{{6.data.employees}}"
+      },
+      "module": "builtin:BasicFeeder",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 1500,
+          "y": 0
+        }
+      },
+      "parameters": {}
+    },
+    {
+      "id": 9,
+      "mapper": {
+        "array": "{{7.events_to_create}}"
+      },
+      "module": "builtin:BasicFeeder",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 1800,
+          "y": 0
+        }
+      },
+      "parameters": {}
+    },
+    {
+      "id": 10,
+      "mapper": {
+        "end": "{{9.end_at}}",
+        "start": "{{9.start_at}}",
+        "select": "detail",
+        "summary": "{{7.employee_name}} OOO",
+        "calendar": "{{7.google_calendar_id}}",
+        "visibility": "default",
+        "allDayEvent": false,
+        "transparency": "opaque",
+        "conferenceDate": false,
+        "guestPermissions": {
+          "guestsCanModify": false,
+          "guestsCanInviteOthers": true,
+          "guestsCanSeeOtherGuests": true
+        }
+      },
+      "module": "google-calendar:createAnEvent",
+      "version": 5,
+      "metadata": {
+        "designer": {
+          "x": 2100,
+          "y": 0
+        }
+      },
+      "parameters": {
+        "__IMTCONN__": null
+      }
+    },
+    {
+      "id": 33,
+      "mapper": {
+        "duration": "1"
+      },
+      "module": "util:FunctionSleep",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 2400,
+          "y": 0
+        }
+      },
+      "parameters": {}
+    },
+    {
+      "id": 11,
+      "mapper": {
+        "ooo_event_id": "{{9.ooo_event_id}}",
+        "google_event_id": "{{10.id}}",
+        "google_calendar_id": "{{7.google_calendar_id}}"
+      },
+      "module": "builtin:BasicAggregator",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 2700,
+          "y": 0
+        }
+      },
+      "parameters": {
+        "feeder": 9,
+        "target": "15.created"
+      }
+    },
+    {
+      "id": 12,
+      "mapper": {
+        "array": "{{7.events_to_delete}}"
+      },
+      "module": "builtin:BasicFeeder",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 3000,
+          "y": 0
+        }
+      },
+      "parameters": {}
+    },
+    {
+      "id": 13,
+      "mapper": {
+        "event": "{{12.google_event_id}}",
+        "calendar": "{{7.google_calendar_id}}"
+      },
+      "module": "google-calendar:deleteAnEvent",
+      "onerror": [
+        {
+          "id": 54,
+          "module": "builtin:Resume",
+          "version": 1,
+          "metadata": {
+            "designer": {
+              "x": 3300,
+              "y": 300
+            }
+          }
+        }
+      ],
+      "version": 5,
+      "metadata": {
+        "designer": {
+          "x": 3300,
+          "y": 0
+        }
+      },
+      "parameters": {
+        "__IMTCONN__": null
+      }
+    },
+    {
+      "id": 34,
+      "mapper": {
+        "duration": "1"
+      },
+      "module": "util:FunctionSleep",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 3600,
+          "y": 0
+        }
+      },
+      "parameters": {}
+    },
+    {
+      "id": 14,
+      "mapper": {
+        "ooo_event_id": "{{12.ooo_event_id}}"
+      },
+      "module": "builtin:BasicAggregator",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 3900,
+          "y": 0
+        }
+      },
+      "parameters": {
+        "feeder": 12,
+        "target": "15.deleted"
+      }
+    },
+    {
+      "id": 15,
+      "mapper": {
+        "created": "{{11.array}}",
+        "deleted": "{{14.array}}",
+        "batch_id": "{{6.data.batch_id}}"
+      },
+      "module": "json:CreateJSON",
+      "version": 1,
+      "metadata": {
+        "designer": {
+          "x": 4200,
+          "y": 0
+        }
+      },
+      "parameters": {
+        "type": 340138,
+        "space": ""
+      }
+    },
+    {
+      "id": 16,
+      "mapper": {
+        "url": "https://ifiurgmzizyhnhrbvpho.supabase.co/functions/v1/record-results",
+        "method": "post",
+        "headers": [
+          {
+            "name": "Authorization",
+            "value": "Bearer REPLACE_WITH_MIDLOTHIAN_ANON_KEY"
+          }
+        ],
+        "timeout": "180",
+        "contentType": "json",
+        "inputMethod": "jsonString",
+        "shareCookies": false,
+        "parseResponse": true,
+        "allowRedirects": true,
+        "stopOnHttpError": true,
+        "jsonStringBodyContent": "{{15.json}}",
+        "requestCompressedContent": true
+      },
+      "module": "http:MakeRequest",
+      "version": 4,
+      "metadata": {
+        "designer": {
+          "x": 4500,
+          "y": 0
+        }
+      },
+      "parameters": {
+        "tlsType": "",
+        "proxyKeychain": "",
+        "authenticationType": "noAuth"
+      }
+    }
+  ],
+  "metadata": {
+    "instant": true,
+    "version": 1,
+    "scenario": {
+      "dlq": true,
+      "slots": null,
+      "dataloss": false,
+      "maxErrors": 3,
+      "autoCommit": true,
+      "roundtrips": 1,
+      "sequential": true,
+      "confidential": false,
+      "freshVariables": false,
+      "autoCommitTriggerLast": true
+    },
+    "designer": {
+      "orphans": []
+    },
+    "zone": "us2.make.com"
+  }
+}

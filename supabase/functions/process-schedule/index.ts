@@ -39,62 +39,18 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders, handlePreflight } from "../_shared/cors.ts";
-import {
-  datesInWindow,
-  dayOfWeek,
-  MAX_DAYS_AHEAD,
-  meetsThreshold,
-  minutesToTime,
-  timeToMinutes,
-  toZonedTimestamp,
-} from "../_shared/time.ts";
-
-// How many days ahead to plan. Capped by MAX_DAYS_AHEAD.
-const PLANNING_DAYS = MAX_DAYS_AHEAD;
+import { parseBoulevardCsv, rowsForLocation } from "../_shared/csv.ts";
+import { type Employee, planBlocks, type StoreHour } from "../_shared/plan.ts";
+import { toZonedTimestamp } from "../_shared/time.ts";
 
 // --- Types -----------------------------------------------------------------
-
-// One parsed CSV shift row. `staff` / `staff_id` are the two identifiers a row
-// may carry; we index by both so an employee matches on name OR Boulevard id.
-interface ShiftRow {
-  staff: string; // staff display name (primary match key)
-  staff_id?: string; // Boulevard staff id (more robust match key, when present)
-  date: string; // YYYY-MM-DD
-  start: string; // HH:MM:SS
-  end: string; // HH:MM:SS
-  label?: string; // any descriptive field that may carry "Unavailable"
-}
 
 interface RequestBody {
   csv: string;
   cutoff_date?: string;
   uploaded_by_name?: string;
   uploaded_by_email?: string;
-  location_id: string;
-}
-
-interface Employee {
-  id: string;
-  location_id: string;
-  full_name: string;
-  google_calendar_id: string | null;
-  boulevard_staff_id: string | null;
-  active: boolean;
-}
-
-interface StoreHour {
-  day_of_week: number;
-  open_time: string | null;
-  close_time: string | null;
-  closed: boolean;
-}
-
-// A computed OOO block before it is written to the ledger.
-interface OooBlock {
-  employee_id: string;
-  event_date: string;
-  start_time: string;
-  end_time: string;
+  location_id?: string;
 }
 
 // Per-employee plan returned to Make.
@@ -121,8 +77,10 @@ serve(async (req: Request) => {
       cutoff_date,
       uploaded_by_name,
       uploaded_by_email,
-      location_id,
+      location_id: bodyLocation,
     }: RequestBody = await req.json();
+    // Make sends the branch in the URL (?location_id=SV00002).
+    const location_id = bodyLocation || new URL(req.url).searchParams.get("location_id") || "";
 
     if (!csv || typeof csv !== "string") {
       return json({ error: "csv (raw CSV text) is required" }, 400);
@@ -134,8 +92,15 @@ serve(async (req: Request) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
-    // Parse the raw Boulevard CSV into shift rows.
-    const shifts = parseBoulevardCsv(csv);
+    // One Boulevard export holds every location, so look up this location's
+    // Boulevard id and keep only its rows. Throws before anything is written.
+    const { data: loc, error: locErr } = await supabase
+      .from("locations")
+      .select("boulevard_location_uuid")
+      .eq("location_id", location_id)
+      .maybeSingle();
+    if (locErr) throw locErr;
+    const shifts = rowsForLocation(parseBoulevardCsv(csv), loc?.boulevard_location_uuid ?? null);
 
     // Create the upload_batches row for this run (Make no longer pre-creates it;
     // the CSV now arrives here raw). record-results finalizes it afterward.
@@ -178,154 +143,13 @@ serve(async (req: Request) => {
       hoursByDow.set(h.day_of_week, h);
     }
 
-    // Index shifts by employee+date. A staff member can have MULTIPLE rows on one
-    // day (split shifts), so each key maps to an ARRAY (Fix 3). Each row is indexed
-    // under BOTH its name and its Boulevard id so the employee match works either
-    // way (name primary; boulevard_staff_id is the more robust key).
-    const shiftKey = (match: string, date: string) =>
-      `${match.trim().toLowerCase()}::${date}`;
-    const shiftsByKey = new Map<string, ShiftRow[]>();
-    const addToKey = (match: string | undefined, date: string, row: ShiftRow) => {
-      if (!match) return;
-      const key = shiftKey(match, date);
-      const arr = shiftsByKey.get(key);
-      if (arr) arr.push(row);
-      else shiftsByKey.set(key, [row]);
-    };
-    for (const s of shifts) {
-      addToKey(s.staff, s.date, s);
-      addToKey(s.staff_id, s.date, s);
-    }
-
-    // Fix 1: compute the CSV's OWN date range. The "no row = off" full-day block
-    // is only applied to dates inside this range; dates outside it are left alone.
-    let csvMinDate: string | null = null; // lexicographic works for YYYY-MM-DD
-    let csvMaxDate: string | null = null;
-    for (const s of shifts) {
-      if (!s.date) continue;
-      if (csvMinDate === null || s.date < csvMinDate) csvMinDate = s.date;
-      if (csvMaxDate === null || s.date > csvMaxDate) csvMaxDate = s.date;
-    }
-    // Upper bound of the planning window: prefer the Tally cutoff date, else the
-    // CSV's last shift date.
-    const planningUpperBound =
-      cutoff_date && cutoff_date.trim() ? cutoff_date.trim() : csvMaxDate;
-
-    // Planning window: today .. today + PLANNING_DAYS (capped at MAX_DAYS_AHEAD).
-    const today = new Date();
-    const windowDays = Math.min(PLANNING_DAYS, MAX_DAYS_AHEAD);
-    const dates = datesInWindow(today, windowDays);
-    const todayStr = dates[0];
-
-    // --- Compute OOO blocks ---------------------------------------------------
-    const blocks: OooBlock[] = [];
-
-    for (const emp of (employees ?? []) as Employee[]) {
-      for (const date of dates) {
-        // Fix 1: only act on dates the CSV actually covers.
-        if (
-          !csvMinDate || date < csvMinDate ||
-          (planningUpperBound && date > planningUpperBound)
-        ) {
-          continue;
-        }
-
-        const dow = dayOfWeek(date);
-        const hours = hoursByDow.get(dow);
-
-        // Store closed that day (or no hours configured) -> nothing to block.
-        if (!hours || hours.closed) continue;
-
-        const openMin = timeToMinutes(hours.open_time);
-        const closeMin = timeToMinutes(hours.close_time);
-        if (openMin === null || closeMin === null || closeMin <= openMin) {
-          continue;
-        }
-
-        // Block the whole working window (off / unavailable / malformed day).
-        const pushOffDay = () => {
-          blocks.push({
-            employee_id: emp.id,
-            event_date: date,
-            start_time: minutesToTime(openMin),
-            end_time: minutesToTime(closeMin),
-          });
-        };
-
-        // All CSV rows for this employee on this date (split shifts -> many).
-        const dayShifts =
-          shiftsByKey.get(shiftKey(emp.full_name, date)) ??
-          (emp.boulevard_staff_id
-            ? shiftsByKey.get(shiftKey(emp.boulevard_staff_id, date))
-            : undefined) ??
-          [];
-
-        // Fix 2: drop "Unavailable" rows (Boulevard's 12:00AM-11:59PM day-off).
-        const workingShifts = dayShifts.filter((s) => !isUnavailableShift(s));
-
-        // Off day: no CSV row, OR every row was "Unavailable" -> block whole day.
-        if (workingShifts.length === 0) {
-          pushOffDay();
-          continue;
-        }
-
-        // Parse + validate the working shifts. A malformed/inverted time is
-        // treated conservatively as "off the whole day".
-        const parsed: Array<{ start: number; end: number }> = [];
-        let malformed = false;
-        for (const s of workingShifts) {
-          const st = timeToMinutes(s.start);
-          const en = timeToMinutes(s.end);
-          if (st === null || en === null || en <= st) {
-            malformed = true;
-            break;
-          }
-          parsed.push({ start: st, end: en });
-        }
-        if (malformed) {
-          pushOffDay();
-          continue;
-        }
-        parsed.sort((a, b) => a.start - b.start);
-
-        // Merge overlapping / adjacent shifts so gaps are computed on the TRUE
-        // worked coverage (Fix 3).
-        const merged: Array<{ start: number; end: number }> = [];
-        for (const p of parsed) {
-          const last = merged[merged.length - 1];
-          if (last && p.start <= last.end) {
-            last.end = Math.max(last.end, p.end);
-          } else {
-            merged.push({ start: p.start, end: p.end });
-          }
-        }
-
-        // Fix 3: block every non-working gap inside the store window:
-        //   (a) open -> first shift start
-        //   (b) end of shift N -> start of shift N+1
-        //   (c) last shift end -> close
-        // Each candidate is clamped to [open, close] and kept only if it meets the
-        // 15-minute threshold.
-        const pushGap = (startMin: number, endMin: number) => {
-          const s = Math.max(startMin, openMin);
-          const e = Math.min(endMin, closeMin);
-          if (e <= s) return;
-          if (!meetsThreshold(s, e)) return; // under the 15-min threshold
-          blocks.push({
-            employee_id: emp.id,
-            event_date: date,
-            start_time: minutesToTime(s),
-            end_time: minutesToTime(e),
-          });
-        };
-
-        pushGap(openMin, merged[0].start); // (a)
-        for (let k = 0; k < merged.length - 1; k++) { // (b)
-          pushGap(merged[k].end, merged[k + 1].start);
-        }
-        pushGap(merged[merged.length - 1].end, closeMin); // (c)
-      }
-    }
+    const { blocks, csvMinDate, csvMaxDate, planningUpperBound, todayStr } = planBlocks(
+      shifts,
+      (employees ?? []) as Employee[],
+      hoursByDow,
+      cutoff_date,
+      new Date(),
+    );
 
     // --- Fix 4: idempotent re-upload — compute events_to_delete ----------------
     // Instead of deleting here, we RETURN this location's existing FUTURE OOO
@@ -433,130 +257,3 @@ serve(async (req: Request) => {
     return json({ error: String(err) }, 500);
   }
 });
-
-// --- CSV parsing -----------------------------------------------------------
-//
-// TODO: confirm exact Boulevard CSV column headers against a real export. We do
-// not have a sample file, so this parser infers columns by fuzzy header name and
-// normalizes common date/time formats. The shape assumed (from the fixes): one
-// row per staff member per shift, carrying a staff name, a date, a start time and
-// an end time, with a day OFF expressed as a 12:00AM-11:59PM "Unavailable" row.
-// Rows that don't resolve to a date are dropped.
-
-// Parse raw Boulevard CSV text into ShiftRow[].
-function parseBoulevardCsv(csv: string): ShiftRow[] {
-  const lines = csv.split(/\r\n|\r|\n/).filter((l) => l.trim() !== "");
-  if (lines.length < 2) return [];
-
-  const header = splitCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
-  const col = (...names: string[]) =>
-    header.findIndex((h) => names.some((n) => h.includes(n)));
-
-  // Fuzzy-match the columns we care about. -1 means "not present".
-  const nameIdx = col("staff name", "employee name", "staff", "employee", "name", "provider");
-  const idIdx = col("staff id", "boulevard id", "employee id", "staff_id");
-  const dateIdx = col("date", "day");
-  const startIdx = col("start time", "shift start", "start", "clock in", "from");
-  const endIdx = col("end time", "shift end", "end", "clock out", "to");
-  // The "Unavailable" day-off marker may live in any of these descriptive columns.
-  const labelIdx = col("availability", "status", "type", "service", "label", "notes");
-
-  const rows: ShiftRow[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cells = splitCsvLine(lines[i]);
-    const get = (idx: number) => (idx >= 0 && idx < cells.length ? cells[idx].trim() : "");
-
-    const date = normalizeDate(get(dateIdx));
-    if (!date) continue; // can't place a row without a date
-
-    rows.push({
-      staff: get(nameIdx),
-      staff_id: get(idIdx) || undefined,
-      date,
-      start: normalizeTime(get(startIdx)),
-      end: normalizeTime(get(endIdx)),
-      label: get(labelIdx) || undefined,
-    });
-  }
-  return rows;
-}
-
-// Split a single CSV line into fields, honoring double-quoted fields (which may
-// contain commas and escaped "" quotes). Kept small and dependency-free.
-function splitCsvLine(line: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (line[i + 1] === '"') { cur += '"'; i++; } // escaped quote
-        else inQuotes = false;
-      } else cur += ch;
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ",") {
-      out.push(cur);
-      cur = "";
-    } else {
-      cur += ch;
-    }
-  }
-  out.push(cur);
-  return out;
-}
-
-// Normalize a date cell to YYYY-MM-DD. Handles YYYY-MM-DD and M/D/YYYY (the two
-// most likely Boulevard export shapes). Returns "" when it can't be parsed.
-function normalizeDate(raw: string): string {
-  const s = raw.trim();
-  if (!s) return "";
-  // Already ISO (optionally with a time component we discard).
-  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-  // US-style M/D/YYYY or M/D/YY.
-  const us = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
-  if (us) {
-    let [, mm, dd, yy] = us;
-    if (yy.length === 2) yy = `20${yy}`;
-    return `${yy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
-  }
-  return "";
-}
-
-// Normalize a time cell to HH:MM:SS (24h). Handles "9:00AM", "12:00 AM",
-// "11:59 PM", "09:00", "9:00:00". Returns "" when empty / unparseable; the caller
-// treats an empty/invalid time as a malformed shift (conservatively a day off).
-function normalizeTime(raw: string): string {
-  const s = raw.trim().toUpperCase();
-  if (!s) return "";
-  const m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/);
-  if (!m) return "";
-  let h = Number(m[1]);
-  const min = m[2];
-  const sec = m[3] ?? "00";
-  const ampm = m[4];
-  if (ampm === "AM") {
-    if (h === 12) h = 0;
-  } else if (ampm === "PM") {
-    if (h !== 12) h += 12;
-  }
-  if (h > 23 || Number(min) > 59) return "";
-  return `${String(h).padStart(2, "0")}:${min}:${sec}`;
-}
-
-// Fix 2 — a CSV row is an OFF/unavailable day when it is explicitly labeled
-// "Unavailable" (Boulevard's day-off marker), OR when it spans effectively the
-// whole day (start at/near 00:00, end at/near 23:59).
-function isUnavailableShift(s: ShiftRow): boolean {
-  if ((s.label ?? "").toLowerCase().includes("unavailable")) return true;
-  const start = timeToMinutes(s.start);
-  const end = timeToMinutes(s.end);
-  const FULL_DAY_START_MAX = 5; // <= 00:05 counts as "near midnight" open
-  const FULL_DAY_END_MIN = 23 * 60 + 54; // >= 23:54 counts as "near 11:59pm" close
-  return (
-    start !== null && end !== null &&
-    start <= FULL_DAY_START_MAX && end >= FULL_DAY_END_MIN
-  );
-}

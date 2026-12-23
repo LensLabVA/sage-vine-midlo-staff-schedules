@@ -38,6 +38,12 @@ PR #1 looks good overall. Fix these on the same branch before anything else:
 Still no deploys.
 
 ## Log
+### 2026-12-23 (Viktor)
+- Round 3 done on branch `viktor/midlo-round3`. Nothing deployed, nothing live touched.
+- Got the real Boulevard export from the live Tally form. It has no staff names, and one file holds both branches. The old parser could not read it. New parser in `_shared/csv.ts`, planning in `_shared/plan.ts`, tests in `csv.test.ts` (`bun test supabase/functions/_shared`).
+- Boulevard identifies Midlothian by UUID `22f7a3ba-...` in the export (inferred from Taylor Cesena's shifts, confirm before deploy). See migration 0003.
+- A Tally cutoff later than the file's last day no longer blocks days the file does not cover.
+- Added the Make blueprint, Make/Tally steps and the Hexona + Zapier spec.
 ### 2026-11-22 (Claude) — fixes 1–8 on PR #1 branch (`claude/slack-session-55vs2f`)
 - Implemented all 8 round-2 fixes. Summary of what changed:
   - **Fix 1 (planning window):** the "no CSV row = day off" full-day block is now applied ONLY to dates inside the CSV's own range (min date → max date, or the Tally `cutoff_date` as the upper bound). Dates past the CSV's end are left alone.
